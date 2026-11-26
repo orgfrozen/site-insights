@@ -10,6 +10,7 @@ import { handleBatchInspection } from "../gsc/batch-inspection";
 import { exportGscMetrics } from "../reporting/gsc-export";
 import { handleProjectAdminRoute } from "../projects/project-routes";
 import { requireAdminAuth, requireReadAuth } from "./auth";
+import { handleProjectReadTokens, requireProjectReadAuth } from "./project-read-tokens";
 import { configurationPresence, logEvent } from "../observability/logger";
 import { getGoogleConnectionFromEnv } from "../google/google-connection";
 import { GoogleOAuthError, refreshGoogleAccessToken } from "../google/oauth";
@@ -110,6 +111,13 @@ export async function routeRequest(
       return response ?? jsonResponse({ error: "method_not_allowed" }, 405);
     }
 
+    const readTokensMatch = pathname.match(/^\/v1\/admin\/projects\/([a-z0-9-]+)\/read-tokens(?:\/([0-9a-f-]{36}))?$/);
+    if (readTokensMatch) {
+      const project = await new ProjectRepository(env.DB).getProject(readTokensMatch[1]);
+      if (!project) return jsonResponse({ error: "project_not_found" }, 404);
+      return handleProjectReadTokens(request, project, env.DB, readTokensMatch[2]);
+    }
+
     const healthMatch = pathname.match(/^\/v1\/admin\/projects\/([a-z0-9-]+)\/health$/);
     if (healthMatch) {
       if (request.method !== "GET") return jsonResponse({ error: "method_not_allowed" }, 405);
@@ -178,14 +186,21 @@ export async function routeRequest(
   }
 
   if (pathname.startsWith("/v1/")) {
+    const projectReadMatch = pathname.match(/^\/v1\/projects\/([a-z0-9-]+)\/(status|gsc-export|url-inspection)$/);
+    if (projectReadMatch) {
+      const [, projectId, resource] = projectReadMatch;
+      const rejected = await requireProjectReadAuth(request, env, projectId, resource === "status");
+      if (rejected) return rejected;
+      if (request.method !== "GET") return jsonResponse({ error: "method_not_allowed" }, 405);
+      if (resource === "status") return handleProjectStatusRoute(projectId, env);
+      const project = await new ProjectRepository(env.DB).getProject(projectId);
+      if (!project) return jsonResponse({ error: "project_not_found" }, 404);
+      return resource === "gsc-export"
+        ? exportGscMetrics(request, project, env.DB)
+        : handleBatchInspection(request, project, env, fetcher);
+    }
     const rejected = requireReadAuth(request, env);
     if (rejected) return rejected;
-
-    const projectStatusMatch = pathname.match(/^\/v1\/projects\/([a-z0-9-]+)\/status$/);
-    if (request.method === "GET" && projectStatusMatch) {
-      return handleProjectStatusRoute(projectStatusMatch[1], env);
-    }
-
     return jsonResponse({ error: "not_found" }, 404);
   }
 

@@ -10,7 +10,7 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-function bearerToken(request: Request): string | null {
+export function bearerToken(request: Request): string | null {
   const value = request.headers.get("authorization");
   if (!value?.startsWith("Bearer ")) return null;
   const token = value.slice(7).trim();

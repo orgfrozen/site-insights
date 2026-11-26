@@ -213,6 +213,9 @@ POST  /v1/admin/projects
 GET   /v1/admin/projects
 GET   /v1/admin/projects/:id
 GET   /v1/admin/projects/:id/health
+POST  /v1/admin/projects/:id/read-tokens
+GET   /v1/admin/projects/:id/read-tokens
+DELETE /v1/admin/projects/:id/read-tokens/:tokenId
 GET   /v1/admin/projects/:id/gsc-export
 GET   /v1/admin/projects/:id/url-inspection
 POST  /v1/admin/projects/:id/url-inspection
@@ -246,9 +249,9 @@ Migration `0006_gsc_collection_coverage.sql` adds project/property/date coverage
 - `search.collectionCoverage` in project health separates successfully attempted dates from dates without a recorded successful collection. This is not a proof of Google's dimensional completeness or zero traffic; `missingObservedDates`, `unobservedDates` and `completeness=not_proven` remain unchanged.
 - Recovery does not extend beyond the configured rolling history, and no recovery is attempted when Google has no recent observed finalized date. Data is upserted using existing primary keys, not destructively replaced. Concurrent collection/export is not a consistent snapshot.
 
-### Stored GSC metric export (admin only)
+### Stored GSC metric export
 
-`GET /v1/admin/projects/:id/gsc-export` exports stored, unaggregated daily web Search Analytics rows. It does not call Google, write to D1 or dispatch analysis Tasks. Use the admin token for manual exports only; do not distribute it to consuming websites. Project-scoped read credentials are a separate task.
+`GET /v1/admin/projects/:id/gsc-export` exports stored, unaggregated daily web Search Analytics rows. It does not call Google, write to D1 or dispatch analysis Tasks. Use the admin token for manual exports only; consumers use the scoped read endpoint described below.
 
 ```bash
 curl --fail --silent --show-error --get \
@@ -267,13 +270,50 @@ curl --fail --silent --show-error --get \
 - Version 1 JSON includes project/property, dimensions, window, filters and rows with `dataDate`, relevant dimensions, `clicks`, `impressions`, `ctr` (fraction), `position`, `collectedAt`. Query-page rows are not grouped by country or device. Responses are `no-store`.
 - `requestedDataState=final` describes the collector request, not a proof of coverage. `completeness=not_proven` and `consistency=live_not_snapshot` are explicit: zero rows do not mean zero traffic, Google may omit queries, and a concurrent collection can change rows between pages. Export a finalized window after collection finishes and repeat if data changes. This export alone is not sufficient evidence for approving a URL migration; use project health and inspection evidence too.
 
-### Targeted URL Inspection batches (admin only)
+### Targeted URL Inspection batches (live collection is admin only)
 
 `POST /v1/admin/projects/:id/url-inspection` accepts `{"urls":["https://vetatool.com/json"]}`. Each batch accepts 1–20 distinct HTTPS URLs on the project's canonical host and within its configured Search Console property. Requests are sequential, use a 10-second timeout per Google request, and refresh OAuth once. HTTP 401/403/429 stops the remaining batch; the caller can retry failed/skipped URLs later after resolving authorization or quota. Successful inspections persist immutable snapshots with the actual GSC property. A successful inspection is not proof of indexing: inspect the returned verdict, coverage state and canonical fields. HTTP 200 means a batch result was generated; inspect its status and per-URL results.
 
-`GET /v1/admin/projects/:id/url-inspection?url=https%3A%2F%2Fvetatool.com%2Fjson` reads the latest stored snapshot for each repeated `url` parameter (same 20-URL limit) without calling Google. Old snapshots lacking property attribution are not eligible for this endpoint. Missing evidence is explicitly marked `missing`; stored evidence includes `inspectedAt` and may be stale. This endpoint does not alter core URL configuration, collection run health or daily analysis tasks. No global quota counter is maintained; operators must coordinate batch frequency with scheduled collection and Google quotas. Use the admin token only; do not expose it to consumer websites.
+`GET /v1/admin/projects/:id/url-inspection?url=https%3A%2F%2Fvetatool.com%2Fjson` reads the latest stored snapshot for each repeated `url` parameter (same 20-URL limit) without calling Google. Old snapshots lacking property attribution are not eligible for this endpoint. Missing evidence is explicitly marked `missing`; stored evidence includes `inspectedAt` and may be stale. This endpoint does not alter core URL configuration, collection run health or daily analysis tasks. No global quota counter is maintained; operators must coordinate batch frequency with scheduled collection and Google quotas. Use the admin token for live collection only; consumers use the scoped cached-read endpoint below.
 
-Read-only `/v1/*` routing is protected with `Authorization: Bearer <READ_API_TOKEN>`. Project status includes machine-readable collection health so operators and Daily Analysis can distinguish stale-data risk from a real site regression:
+### Project-scoped read credentials
+
+Administrators can issue independent, expiring credentials for each consumer. Example (run in a trusted administrative environment):
+
+```bash
+curl --fail --silent --show-error -X POST \
+  -H "Authorization: Bearer ${SITE_INSIGHTS_ADMIN_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  -d '{"label":"vetatool-ci","expiresInDays":90}' \
+  "${SITE_INSIGHTS_BASE_URL}/v1/admin/projects/vetatool/read-tokens"
+```
+
+The HTTP 201 response contains `id`, `projectId`, `gscProperty`, `label`, `createdAt`, `expiresAt`, `revokedAt`, and `token`. The token is generated from 32 cryptographically random bytes and is shown **only at issuance**. Store it in the consumer's server-side secret store (e.g. GitHub Actions Secret `SITE_INSIGHTS_READ_TOKEN`); never commit it, put it in browser code or print it in CI logs. `label` is required (1–80 characters); expiry defaults to 90 days and accepts 1–365 days.
+
+- `GET /v1/admin/projects/:id/read-tokens` lists metadata only (no plaintext or hashes). `DELETE /v1/admin/projects/:id/read-tokens/:tokenId` revokes that credential, idempotently. Rotation: issue a new credential, update the consumer secret, verify its read access, then revoke the old credential.
+- Migration `0008_project_read_tokens.sql` stores SHA-256 hashes, not plaintext. Each token matches its project ID and current GSC property; revoke old credentials when changing properties, including before restoring an earlier property. A disabled project remains readable, consistent with existing status behavior; revoke its tokens to remove access.
+- Tokens grant only these GET routes. They cannot create tokens, update projects, collect data, initiate live Google URL Inspection, or dispatch analysis Tasks. The cached inspection endpoint never calls Google.
+
+```text
+GET /v1/projects/:id/status
+GET /v1/projects/:id/gsc-export
+GET /v1/projects/:id/url-inspection
+```
+
+The export and cached inspection parameters and responses are identical to the admin GET endpoints. For example:
+
+```bash
+curl --fail --silent --show-error --get \
+  -H "Authorization: Bearer ${SITE_INSIGHTS_READ_TOKEN}" \
+  --data-urlencode 'dataset=query_page' \
+  --data-urlencode 'startDate=2026-10-27' \
+  --data-urlencode 'endDate=2026-11-23' \
+  "${SITE_INSIGHTS_BASE_URL}/v1/projects/vetatool/gsc-export"
+```
+
+The legacy global `READ_API_TOKEN` still grants project status access across projects, but does not grant the new raw export or cached inspection routes. Admin access remains unchanged. Use project-scoped tokens for individual consumers; keep the global read token restricted to trusted central reporting.
+
+Project status includes machine-readable collection health so operators and Daily Analysis can distinguish stale-data risk from a real site regression:
 
 ```text
 GET /v1/projects/:id/status
