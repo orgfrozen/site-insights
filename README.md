@@ -213,6 +213,7 @@ POST  /v1/admin/projects
 GET   /v1/admin/projects
 GET   /v1/admin/projects/:id
 GET   /v1/admin/projects/:id/health
+GET   /v1/admin/projects/:id/gsc-export
 PATCH /v1/admin/projects/:id
 PUT   /v1/admin/projects/:id/core-urls
 POST  /v1/admin/projects/:id/enable
@@ -233,6 +234,27 @@ curl --fail --silent --show-error \
 - `missingObservedDates` identifies dates returned by Google but absent locally. `unobservedDates` identifies dates with no local daily row and no observed remote row; these are **unknown**, not proven zero traffic or failed collection.
 - `anchor=stored` or `calendar` is a fallback when Google has no observed finalized rows or cannot be queried. `completeness=not_proven` is intentional: date coverage and row counts do not establish complete query/page datasets or authorize URL migrations.
 - HTTP 200 means the diagnostic report was generated, not that collection is healthy. Check `status` and `issues`. The existing global diagnostics, project status and scheduled collection contracts are unchanged.
+
+### Stored GSC metric export (admin only)
+
+`GET /v1/admin/projects/:id/gsc-export` exports stored, unaggregated daily web Search Analytics rows. It does not call Google, write to D1 or dispatch analysis Tasks. Use the admin token for manual exports only; do not distribute it to consuming websites. Project-scoped read credentials are a separate task.
+
+```bash
+curl --fail --silent --show-error --get \
+  -H "Authorization: Bearer ${SITE_INSIGHTS_ADMIN_TOKEN}" \
+  --data-urlencode 'dataset=query_page' \
+  --data-urlencode 'startDate=2026-10-27' \
+  --data-urlencode 'endDate=2026-11-23' \
+  --data-urlencode 'limit=200' \
+  "${SITE_INSIGHTS_BASE_URL}/v1/admin/projects/vetatool/gsc-export"
+```
+
+- `dataset`: `daily`, `query`, `page`, `query_page`, `country`, or `device` (required).
+- `startDate`, `endDate`: inclusive Search Console dates in `YYYY-MM-DD`, maximum 90 days, no future end date in Pacific time. `limit`: 1–500, default 200.
+- Optional `page` and `query` are exact filters, only for datasets with those dimensions. Use full stored URLs for `page`, not relative paths. Pass values with URL encoding.
+- Follow `nextCursor` (URL-encoded) with the same project, property, dataset, dates and filters until it is `null`. Rows are ordered by date and dataset primary-key dimensions, not popularity; `limit` may change between requests. Invalid parameters or incompatible cursors return HTTP 400.
+- Version 1 JSON includes project/property, dimensions, window, filters and rows with `dataDate`, relevant dimensions, `clicks`, `impressions`, `ctr` (fraction), `position`, `collectedAt`. Query-page rows are not grouped by country or device. Responses are `no-store`.
+- `requestedDataState=final` describes the collector request, not a proof of coverage. `completeness=not_proven` and `consistency=live_not_snapshot` are explicit: zero rows do not mean zero traffic, Google may omit queries, and a concurrent collection can change rows between pages. Export a finalized window after collection finishes and repeat if data changes. This export alone is not sufficient evidence for approving a URL migration; use project health and inspection evidence too.
 
 Read-only `/v1/*` routing is protected with `Authorization: Bearer <READ_API_TOKEN>`. Project status includes machine-readable collection health so operators and Daily Analysis can distinguish stale-data risk from a real site regression:
 

@@ -6,6 +6,7 @@ import { ProjectRepository } from "../projects/project-repository";
 import { handleProjectStatusRoute } from "../reporting/status-routes";
 import { StatusRepository } from "../reporting/status-repository";
 import { buildProjectHealth } from "../reporting/project-health";
+import { exportGscMetrics } from "../reporting/gsc-export";
 import { handleProjectAdminRoute } from "../projects/project-routes";
 import { requireAdminAuth, requireReadAuth } from "./auth";
 import { configurationPresence, logEvent } from "../observability/logger";
@@ -114,6 +115,14 @@ export async function routeRequest(
       const project = await new ProjectRepository(env.DB).getProject(healthMatch[1]);
       if (!project) return jsonResponse({ error: "project_not_found" }, 404);
       return jsonResponse(await buildProjectHealth(project, env, fetcher));
+    }
+
+    const exportMatch = pathname.match(/^\/v1\/admin\/projects\/([a-z0-9-]+)\/gsc-export$/);
+    if (exportMatch) {
+      if (request.method !== "GET") return jsonResponse({ error: "method_not_allowed" }, 405);
+      const project = await new ProjectRepository(env.DB).getProject(exportMatch[1]);
+      if (!project) return jsonResponse({ error: "project_not_found" }, 404);
+      return exportGscMetrics(request, project, env.DB);
     }
 
     const collectMatch = pathname.match(/^\/v1\/admin\/projects\/([a-z0-9-]+)\/collect\/gsc$/);
