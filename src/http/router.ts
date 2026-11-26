@@ -8,6 +8,7 @@ import { StatusRepository } from "../reporting/status-repository";
 import { buildProjectHealth } from "../reporting/project-health";
 import { handleBatchInspection } from "../gsc/batch-inspection";
 import { exportGscMetrics } from "../reporting/gsc-export";
+import { buildEvidenceCoverage } from "../reporting/evidence-coverage";
 import { handleProjectAdminRoute } from "../projects/project-routes";
 import { requireAdminAuth, requireReadAuth } from "./auth";
 import { handleProjectReadTokens, requireProjectReadAuth } from "./project-read-tokens";
@@ -126,6 +127,14 @@ export async function routeRequest(
       return jsonResponse(await buildProjectHealth(project, env, fetcher));
     }
 
+    const evidenceMatch = pathname.match(/^\/v1\/admin\/projects\/([a-z0-9-]+)\/gsc-evidence$/);
+    if (evidenceMatch) {
+      if (request.method !== "GET") return jsonResponse({ error: "method_not_allowed" }, 405);
+      const project = await new ProjectRepository(env.DB).getProject(evidenceMatch[1]);
+      if (!project) return jsonResponse({ error: "project_not_found" }, 404);
+      return buildEvidenceCoverage(request, project, env.DB);
+    }
+
     const exportMatch = pathname.match(/^\/v1\/admin\/projects\/([a-z0-9-]+)\/gsc-export$/);
     if (exportMatch) {
       if (request.method !== "GET") return jsonResponse({ error: "method_not_allowed" }, 405);
@@ -186,7 +195,7 @@ export async function routeRequest(
   }
 
   if (pathname.startsWith("/v1/")) {
-    const projectReadMatch = pathname.match(/^\/v1\/projects\/([a-z0-9-]+)\/(status|gsc-export|url-inspection)$/);
+    const projectReadMatch = pathname.match(/^\/v1\/projects\/([a-z0-9-]+)\/(status|gsc-export|gsc-evidence|url-inspection)$/);
     if (projectReadMatch) {
       const [, projectId, resource] = projectReadMatch;
       const rejected = await requireProjectReadAuth(request, env, projectId, resource === "status");
@@ -195,6 +204,7 @@ export async function routeRequest(
       if (resource === "status") return handleProjectStatusRoute(projectId, env);
       const project = await new ProjectRepository(env.DB).getProject(projectId);
       if (!project) return jsonResponse({ error: "project_not_found" }, 404);
+      if (resource === "gsc-evidence") return buildEvidenceCoverage(request, project, env.DB);
       return resource === "gsc-export"
         ? exportGscMetrics(request, project, env.DB)
         : handleBatchInspection(request, project, env, fetcher);

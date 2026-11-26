@@ -1,6 +1,7 @@
 import type { Project } from "../domain/types";
 import { formatSearchConsoleDate, subtractDays } from "../gsc/dates";
 import { jsonResponse } from "../http/response";
+import { matchedCoverageSql } from "./evidence-coverage";
 
 const DATASETS = {
   daily: { table: "gsc_daily_metrics", dimensions: [] },
@@ -15,7 +16,7 @@ type Dataset = keyof typeof DATASETS;
 type MetricRow = { dataDate: string; collectedAt: string; clicks: number; impressions: number; ctr: number; position: number } & Record<string, string | number>;
 const MAX_WINDOW_DAYS = 90;
 const MAX_LIMIT = 500;
-const ALLOWED_PARAMS = new Set(["dataset", "startDate", "endDate", "limit", "page", "query", "cursor"]);
+const ALLOWED_PARAMS = new Set(["dataset", "startDate", "endDate", "limit", "page", "query", "cursor", "coverage"]);
 
 function validDate(value: string): boolean {
   try { return subtractDays(value, 0) === value; } catch { return false; }
@@ -66,7 +67,11 @@ export async function exportGscMetrics(request: Request, project: Project, db: D
   for (const [name, value] of Object.entries(filters)) {
     if (value !== null && (!dimensions.includes(name) || value.length === 0 || value.length > 2048)) return invalid("invalid_export_filter");
   }
-  const scopeBytes = new TextEncoder().encode(JSON.stringify([project.id, project.gscProperty, dataset, startDate, endDate, filters.page, filters.query]));
+  const coverageMode = params.get("coverage");
+  if (coverageMode !== null && coverageMode !== "matched") return invalid("invalid_export_coverage");
+  const scopeKeys = [project.id, project.gscProperty, dataset, startDate, endDate, filters.page, filters.query];
+  if (coverageMode) scopeKeys.push(coverageMode);
+  const scopeBytes = new TextEncoder().encode(JSON.stringify(scopeKeys));
   const scope = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", scopeBytes)), byte => byte.toString(16).padStart(2, "0")).join("");
   const keyColumns = ["data_date", ...dimensions];
   const rawCursor = params.get("cursor");
@@ -79,6 +84,10 @@ export async function exportGscMetrics(request: Request, project: Project, db: D
   for (const [name, value] of Object.entries(filters)) {
     if (value !== null) { where.push(`${name} = ?`); bindings.push(value); }
   }
+  if (coverageMode === "matched") {
+    where.push(matchedCoverageSql("m"));
+    bindings.push(project.gscProperty);
+  }
   if (keys) {
     const left = keyColumns.length === 1 ? keyColumns[0] : `(${keyColumns.join(", ")})`;
     const right = keys.length === 1 ? "?" : `(${keys.map(() => "?").join(", ")})`;
@@ -87,7 +96,7 @@ export async function exportGscMetrics(request: Request, project: Project, db: D
   }
   const result = await db.prepare(`SELECT data_date AS dataDate, ${dimensions.length ? `${dimensions.join(", ")}, ` : ""}
       clicks, impressions, ctr, position, collected_at AS collectedAt
-    FROM ${definition.table} WHERE ${where.join(" AND ")}
+    FROM ${definition.table} m WHERE ${where.join(" AND ")}
     ORDER BY ${keyColumns.join(", ")} LIMIT ?`).bind(...bindings, limit + 1).all<MetricRow>();
   const rows = result.results.slice(0, limit);
   const last = rows.at(-1);
@@ -106,6 +115,7 @@ export async function exportGscMetrics(request: Request, project: Project, db: D
     requestedDataState: "final",
     completeness: "not_proven",
     consistency: "live_not_snapshot",
+    ...(coverageMode ? { coverage: coverageMode } : {}),
     rows,
     nextCursor,
   });

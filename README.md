@@ -297,6 +297,7 @@ The HTTP 201 response contains `id`, `projectId`, `gscProperty`, `label`, `creat
 ```text
 GET /v1/projects/:id/status
 GET /v1/projects/:id/gsc-export
+GET /v1/projects/:id/gsc-evidence
 GET /v1/projects/:id/url-inspection
 ```
 
@@ -312,6 +313,28 @@ curl --fail --silent --show-error --get \
 ```
 
 The legacy global `READ_API_TOKEN` still grants project status access across projects, but does not grant the new raw export or cached inspection routes. Admin access remains unchanged. Use project-scoped tokens for individual consumers; keep the global read token restricted to trusted central reporting.
+
+### SEO migration evidence handoff (VetaTool and other consumers)
+
+Use the project-scoped token to read the 28-day evidence manifest before exporting search data:
+
+```bash
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer ${SITE_INSIGHTS_READ_TOKEN}" \
+  "${SITE_INSIGHTS_BASE_URL}/v1/projects/vetatool/gsc-evidence"
+```
+
+`GET /v1/projects/:id/gsc-evidence` (also available under the admin project route) defaults to the most recent covered web Search Console date for the current property. An optional `endDate=YYYY-MM-DD` selects a fixed 28-day inclusive window. No Google request is made. `not_collected` means no coverage date exists; `needs_review` identifies missing dates, windows older than 14 Pacific calendar days, unmatched rows or empty metric datasets. `covered_window` means those checks passed, **not** that data is complete, an inspected URL is indexed, or a migration is approved. `days` includes the collection timestamp for every covered date, and `datasets` reports stored/matched/excluded counts for `page` and `query_page`.
+
+For an evidence consumer:
+
+1. Read the manifest and require the intended project/property, `covered_window`, and a recent 28-day window. Preserve missing or empty data as unknown; do not synthesize zeros.
+2. Export both `page` and `query_page` from `/v1/projects/:id/gsc-export` with the manifest `startDate` and `endDate` and **`coverage=matched`**, following every `nextCursor`. This mode matches each row's date and `collectedAt` to the current property's successful coverage record; the cursor is scoped to the mode. The original unfiltered export remains available for diagnostics, but is not the migration evidence source. Compare exported counts with the corresponding manifest counts (before optional page filtering).
+3. Read cached URL Inspection for every candidate source and destination in batches of at most 20. Keep per-URL `inspectedAt`, verdict, coverage, and canonical; missing or stale snapshots must block the decision rather than being inferred from another URL. Only an administrator can refresh missing snapshots.
+4. Re-read the manifest using the same fixed `endDate`. If coverage timestamps, counts or status have changed, discard the export and retry after collection finishes. This detects some concurrent changes, not all: D1 pagination is not a snapshot and the historical metric tables do not store a property on each row. Timestamp matching is a conservative linkage, not immutable row provenance. Do not use it as proof across concurrent property changes; re-collect and verify the intended property first.
+5. The VetaTool consumer must map the page and unsegmented query-page rows into its own CSV contracts and validate production URL health and direct observed query overlap before any human-approved migration. It must keep each inspection's actual capture time. These endpoints neither generate approval records nor change any site URL. The consumer repository needs a separate integration change.
+
+Store the project read token and exported evidence in protected server-side storage. Never put the token or query data in a public website build, public artifact or logs. No new Google service account is required for this handoff; the existing Site Insights collector must still have working OAuth and property access.
 
 Project status includes machine-readable collection health so operators and Daily Analysis can distinguish stale-data risk from a real site regression:
 
