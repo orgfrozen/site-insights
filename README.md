@@ -214,6 +214,8 @@ GET   /v1/admin/projects
 GET   /v1/admin/projects/:id
 GET   /v1/admin/projects/:id/health
 GET   /v1/admin/projects/:id/gsc-export
+GET   /v1/admin/projects/:id/url-inspection
+POST  /v1/admin/projects/:id/url-inspection
 PATCH /v1/admin/projects/:id
 PUT   /v1/admin/projects/:id/core-urls
 POST  /v1/admin/projects/:id/enable
@@ -264,6 +266,12 @@ curl --fail --silent --show-error --get \
 - Follow `nextCursor` (URL-encoded) with the same project, property, dataset, dates and filters until it is `null`. Rows are ordered by date and dataset primary-key dimensions, not popularity; `limit` may change between requests. Invalid parameters or incompatible cursors return HTTP 400.
 - Version 1 JSON includes project/property, dimensions, window, filters and rows with `dataDate`, relevant dimensions, `clicks`, `impressions`, `ctr` (fraction), `position`, `collectedAt`. Query-page rows are not grouped by country or device. Responses are `no-store`.
 - `requestedDataState=final` describes the collector request, not a proof of coverage. `completeness=not_proven` and `consistency=live_not_snapshot` are explicit: zero rows do not mean zero traffic, Google may omit queries, and a concurrent collection can change rows between pages. Export a finalized window after collection finishes and repeat if data changes. This export alone is not sufficient evidence for approving a URL migration; use project health and inspection evidence too.
+
+### Targeted URL Inspection batches (admin only)
+
+`POST /v1/admin/projects/:id/url-inspection` accepts `{"urls":["https://vetatool.com/json"]}`. Each batch accepts 1–20 distinct HTTPS URLs on the project's canonical host and within its configured Search Console property. Requests are sequential, use a 10-second timeout per Google request, and refresh OAuth once. HTTP 401/403/429 stops the remaining batch; the caller can retry failed/skipped URLs later after resolving authorization or quota. Successful inspections persist immutable snapshots with the actual GSC property. A successful inspection is not proof of indexing: inspect the returned verdict, coverage state and canonical fields. HTTP 200 means a batch result was generated; inspect its status and per-URL results.
+
+`GET /v1/admin/projects/:id/url-inspection?url=https%3A%2F%2Fvetatool.com%2Fjson` reads the latest stored snapshot for each repeated `url` parameter (same 20-URL limit) without calling Google. Old snapshots lacking property attribution are not eligible for this endpoint. Missing evidence is explicitly marked `missing`; stored evidence includes `inspectedAt` and may be stale. This endpoint does not alter core URL configuration, collection run health or daily analysis tasks. No global quota counter is maintained; operators must coordinate batch frequency with scheduled collection and Google quotas. Use the admin token only; do not expose it to consumer websites.
 
 Read-only `/v1/*` routing is protected with `Authorization: Bearer <READ_API_TOKEN>`. Project status includes machine-readable collection health so operators and Daily Analysis can distinguish stale-data risk from a real site regression:
 

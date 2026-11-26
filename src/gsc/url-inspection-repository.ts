@@ -20,6 +20,7 @@ export interface UrlInspectionSnapshotWriter {
     url: string,
     inspectedAt: string,
     result: UrlInspectionResult,
+    gscProperty?: string,
   ): Promise<void>;
 }
 
@@ -31,6 +32,7 @@ export class UrlInspectionRepository implements UrlInspectionSnapshotWriter {
     url: string,
     inspectedAt: string,
     result: UrlInspectionResult,
+    gscProperty?: string,
   ): Promise<void> {
     const indexStatus = isRecord(result.indexStatusResult) ? result.indexStatusResult : {};
     const mobileUsability = isRecord(result.mobileUsabilityResult)
@@ -43,8 +45,8 @@ export class UrlInspectionRepository implements UrlInspectionSnapshotWriter {
         project_id, url, inspected_at, verdict, coverage_state, indexing_state,
         robots_txt_state, page_fetch_state, google_canonical, user_canonical,
         last_crawl_time, crawled_as, referring_urls_json, sitemaps_json,
-        mobile_usability_json, rich_results_json, raw_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mobile_usability_json, rich_results_json, raw_json, gsc_property
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       projectId,
       url,
@@ -63,6 +65,7 @@ export class UrlInspectionRepository implements UrlInspectionSnapshotWriter {
       JSON.stringify(mobileUsability),
       JSON.stringify(richResults),
       JSON.stringify(result),
+      gscProperty ?? null,
     ).run();
   }
 }

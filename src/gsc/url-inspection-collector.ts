@@ -84,7 +84,7 @@ export async function collectUrlInspections(
         options.accessToken,
         fetcher,
       );
-      await repository.saveSnapshot(options.project.id, item.url, inspectedAt, result);
+      await repository.saveSnapshot(options.project.id, item.url, inspectedAt, result, options.project.gscProperty);
       recordsWritten += 1;
       return { url: item.url, ok: true } as const;
     } catch (error) {
