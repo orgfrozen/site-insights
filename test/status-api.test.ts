@@ -227,6 +227,19 @@ async function seedIndexingAndRuns(projectId: string): Promise<void> {
   ]);
 }
 
+// API requests use the real clock. Keep successful fixtures comfortably inside
+// the freshness window instead of anchoring them to the original test date.
+function collectionRunTimes(now = Date.now()) {
+  const recentStart = now - 2 * 60 * 60 * 1000;
+  const olderStart = recentStart - 24 * 60 * 60 * 1000;
+  return {
+    recentStart: new Date(recentStart).toISOString(),
+    recentEnd: new Date(recentStart + 60_000).toISOString(),
+    olderStart: new Date(olderStart).toISOString(),
+    olderEnd: new Date(olderStart + 60_000).toISOString(),
+  };
+}
+
 function succeededSource(completedAt: string): SourceStatus {
   return {
     status: "succeeded",
@@ -501,28 +514,29 @@ describe("read-only project status API", () => {
 
   it("marks a source critical after two consecutive failed runs", async () => {
     const projectId = "repeated-health";
+    const { recentStart, recentEnd, olderStart, olderEnd } = collectionRunTimes();
     await new ProjectRepository(env.DB).createProject(projectInput(projectId));
     await env.DB.batch([
       env.DB.prepare(`
         INSERT INTO collection_runs
           (id, project_id, source, trigger_type, status, started_at, completed_at, records_written)
-        VALUES ('search-ok', ?, 'gsc_search_analytics', 'cron', 'succeeded', '2026-09-27T00:00:00.000Z', '2026-09-27T00:01:00.000Z', 10)
-      `).bind(projectId),
+        VALUES ('search-ok', ?, 'gsc_search_analytics', 'cron', 'succeeded', ?, ?, 10)
+      `).bind(projectId, recentStart, recentEnd),
       env.DB.prepare(`
         INSERT INTO collection_runs
           (id, project_id, source, trigger_type, status, started_at, completed_at, records_written)
-        VALUES ('inspection-ok', ?, 'gsc_url_inspection', 'cron', 'succeeded', '2026-09-27T00:00:00.000Z', '2026-09-27T00:01:00.000Z', 1)
-      `).bind(projectId),
+        VALUES ('inspection-ok', ?, 'gsc_url_inspection', 'cron', 'succeeded', ?, ?, 1)
+      `).bind(projectId, recentStart, recentEnd),
       env.DB.prepare(`
         INSERT INTO collection_runs
           (id, project_id, source, trigger_type, status, started_at, completed_at, records_written, error_code)
-        VALUES ('sitemap-failed-old', ?, 'gsc_sitemaps', 'cron', 'failed', '2026-09-26T00:00:00.000Z', '2026-09-26T00:01:00.000Z', 0, 'gsc_sitemaps_http_error')
-      `).bind(projectId),
+        VALUES ('sitemap-failed-old', ?, 'gsc_sitemaps', 'cron', 'failed', ?, ?, 0, 'gsc_sitemaps_http_error')
+      `).bind(projectId, olderStart, olderEnd),
       env.DB.prepare(`
         INSERT INTO collection_runs
           (id, project_id, source, trigger_type, status, started_at, completed_at, records_written, error_code)
-        VALUES ('sitemap-failed-new', ?, 'gsc_sitemaps', 'cron', 'failed', '2026-09-27T00:00:00.000Z', '2026-09-27T00:01:00.000Z', 0, 'gsc_sitemaps_http_error')
-      `).bind(projectId),
+        VALUES ('sitemap-failed-new', ?, 'gsc_sitemaps', 'cron', 'failed', ?, ?, 0, 'gsc_sitemaps_http_error')
+      `).bind(projectId, recentStart, recentEnd),
     ]);
 
     const response = await exports.default.fetch(
@@ -542,6 +556,7 @@ describe("read-only project status API", () => {
 
   it("returns healthy after each source recovers from an older failure", async () => {
     const projectId = "recovered-health";
+    const { recentStart, recentEnd, olderStart, olderEnd } = collectionRunTimes();
     await new ProjectRepository(env.DB).createProject(projectInput(projectId));
     const statements: D1PreparedStatement[] = [];
     for (const source of ["gsc_search_analytics", "gsc_sitemaps", "gsc_url_inspection"] as const) {
@@ -549,13 +564,13 @@ describe("read-only project status API", () => {
         env.DB.prepare(`
           INSERT INTO collection_runs
             (id, project_id, source, trigger_type, status, started_at, completed_at, records_written, error_code)
-          VALUES (?, ?, ?, 'cron', 'failed', '2026-09-26T00:00:00.000Z', '2026-09-26T00:01:00.000Z', 0, 'google_oauth_invalid_grant')
-        `).bind(`${source}-failed`, projectId, source),
+          VALUES (?, ?, ?, 'cron', 'failed', ?, ?, 0, 'google_oauth_invalid_grant')
+        `).bind(`${source}-failed`, projectId, source, olderStart, olderEnd),
         env.DB.prepare(`
           INSERT INTO collection_runs
             (id, project_id, source, trigger_type, status, started_at, completed_at, records_written)
-          VALUES (?, ?, ?, 'manual', 'succeeded', '2026-09-27T00:00:00.000Z', '2026-09-27T00:01:00.000Z', 1)
-        `).bind(`${source}-succeeded`, projectId, source),
+          VALUES (?, ?, ?, 'manual', 'succeeded', ?, ?, 1)
+        `).bind(`${source}-succeeded`, projectId, source, recentStart, recentEnd),
       );
     }
     await env.DB.batch(statements);

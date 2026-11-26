@@ -5,6 +5,7 @@ import type { SiteInsightsEnv } from "../env";
 import { ProjectRepository } from "../projects/project-repository";
 import { handleProjectStatusRoute } from "../reporting/status-routes";
 import { StatusRepository } from "../reporting/status-repository";
+import { buildProjectHealth } from "../reporting/project-health";
 import { handleProjectAdminRoute } from "../projects/project-routes";
 import { requireAdminAuth, requireReadAuth } from "./auth";
 import { configurationPresence, logEvent } from "../observability/logger";
@@ -105,6 +106,14 @@ export async function routeRequest(
     if (pathname === "/v1/admin/projects") {
       const response = await handleProjectAdminRoute(request, env, {});
       return response ?? jsonResponse({ error: "method_not_allowed" }, 405);
+    }
+
+    const healthMatch = pathname.match(/^\/v1\/admin\/projects\/([a-z0-9-]+)\/health$/);
+    if (healthMatch) {
+      if (request.method !== "GET") return jsonResponse({ error: "method_not_allowed" }, 405);
+      const project = await new ProjectRepository(env.DB).getProject(healthMatch[1]);
+      if (!project) return jsonResponse({ error: "project_not_found" }, 404);
+      return jsonResponse(await buildProjectHealth(project, env, fetcher));
     }
 
     const collectMatch = pathname.match(/^\/v1\/admin\/projects\/([a-z0-9-]+)\/collect\/gsc$/);

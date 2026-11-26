@@ -212,11 +212,27 @@ GET   /v1/admin/diagnostics
 POST  /v1/admin/projects
 GET   /v1/admin/projects
 GET   /v1/admin/projects/:id
+GET   /v1/admin/projects/:id/health
 PATCH /v1/admin/projects/:id
 PUT   /v1/admin/projects/:id/core-urls
 POST  /v1/admin/projects/:id/enable
 POST  /v1/admin/projects/:id/disable
 ```
+
+### Project evidence health (admin only)
+
+Use `GET /v1/admin/projects/:id/health` after the global diagnostics probe. It refreshes OAuth and issues a finalized web Search Analytics date query for the configured property, then compares observed Google dates against local daily rows for the latest 28-day window. It also reports counts/date coverage for all six stored metric datasets, existing collection health, and configured/inspected/fresh core URL counts (14-day inspection freshness). No collection, database mutation or PatchSync Task dispatch is triggered.
+
+```bash
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer ${SITE_INSIGHTS_ADMIN_TOKEN}" \
+  "${SITE_INSIGHTS_BASE_URL}/v1/admin/projects/vetatool/health"
+```
+
+- `google.status=failed` distinguishes OAuth from property/query failures; only sanitized codes and HTTP status are exposed.
+- `missingObservedDates` identifies dates returned by Google but absent locally. `unobservedDates` identifies dates with no local daily row and no observed remote row; these are **unknown**, not proven zero traffic or failed collection.
+- `anchor=stored` or `calendar` is a fallback when Google has no observed finalized rows or cannot be queried. `completeness=not_proven` is intentional: date coverage and row counts do not establish complete query/page datasets or authorize URL migrations.
+- HTTP 200 means the diagnostic report was generated, not that collection is healthy. Check `status` and `issues`. The existing global diagnostics, project status and scheduled collection contracts are unchanged.
 
 Read-only `/v1/*` routing is protected with `Authorization: Bearer <READ_API_TOKEN>`. Project status includes machine-readable collection health so operators and Daily Analysis can distinguish stale-data risk from a real site regression:
 
