@@ -12,6 +12,8 @@ import {
   dispatchDailyAnalysis,
 } from "../src/analysis/daily-analysis";
 import { DailyAnalysisRepository } from "../src/analysis/daily-analysis-repository";
+import { CollectionCoverageRepository } from "../src/gsc/collection-coverage";
+import { periodEndingOn } from "../src/gsc/dates";
 
 function report(): ProjectStatusReport {
   return {
@@ -566,6 +568,7 @@ describe("daily analysis dispatch", () => {
         collection_status: "succeeded",
         collection_health: succeededReport.collectionHealth,
         collection_recovery: null,
+        evidence_coverage: { status: "needs_review", window: periodEndingOn("2026-08-30", 28) },
         supersedes_embedded_snapshot: true,
       },
     });
@@ -776,4 +779,90 @@ describe("daily analysis dispatch", () => {
     expect(calls.at(-1)?.url).toBe("https://patchsync-status.test/v1/tasks/task_refresh");
   });
 
+});
+
+
+describe("daily analysis evidence handoff", () => {
+  const now = new Date("2026-11-26T03:00:00Z");
+  const endDate = "2026-11-23";
+  const window = periodEndingOn(endDate, 28);
+  const stamp = now.toISOString();
+
+  async function setup(id: string) {
+    const project = await new ProjectRepository(env.DB).createProject(projectInput(id));
+    const statusReport = report();
+    statusReport.project = { id, name: project.name, domain: project.domain, baseUrl: project.baseUrl, status: "enabled" };
+    statusReport.dataThrough = endDate;
+    statusReport.generatedAt = stamp;
+    return { project, statusReport };
+  }
+
+  async function dispatch(project: Awaited<ReturnType<typeof setup>>["project"], statusReport: ProjectStatusReport, runtime = env as SiteInsightsEnv) {
+    let task: Record<string, any> | undefined;
+    const fetcher: typeof fetch = async (_url, init) => {
+      if (init?.method === "POST") {
+        task = JSON.parse(String(init.body));
+        return Response.json({ task: { task_id: "task_evidence", status: "ready" }, created: true }, { status: 201 });
+      }
+      return Response.json({ tasks: [] });
+    };
+    const result = await dispatchDailyAnalysis(project, runtime, {
+      now, statusReport, collectionStatus: "succeeded", fetcher,
+      configuration: { baseUrl: "https://patchsync-status.test", token: "private-test-token", agentId: "agent" },
+    });
+    expect(result.status).toBe("succeeded");
+    const snapshot = await new DailyAnalysisRepository(env.DB).get(project.id, result.analysisDate);
+    return { task: task!, snapshot: snapshot! };
+  }
+
+  it("pins covered evidence to the report window and includes the same evidence in the persisted task", async () => {
+    const { project, statusReport } = await setup("evidence-covered");
+    const repository = new CollectionCoverageRepository(env.DB);
+    await repository.recordWindow(project.id, project.gscProperty, window, stamp);
+    await repository.recordWindow(project.id, project.gscProperty, { startDate: "2026-11-24", endDate: "2026-11-24" }, stamp);
+    const page = `${project.baseUrl}/json`;
+    await env.DB.prepare(`INSERT INTO gsc_page_metrics (project_id,data_date,search_type,page,clicks,impressions,ctr,position,collected_at) VALUES (?,?,'web',?,1,2,0.5,3,?)`).bind(project.id, endDate, page, stamp).run();
+    await env.DB.prepare(`INSERT INTO gsc_query_page_metrics (project_id,data_date,search_type,query,page,clicks,impressions,ctr,position,collected_at) VALUES (?,?,'web','json',?,1,2,0.5,3,?)`).bind(project.id, endDate, page, stamp).run();
+    const { task, snapshot } = await dispatch(project, statusReport);
+    expect(snapshot.snapshotJson.evidenceCoverage).toMatchObject({ status: "covered_window", window, latestCoveredDate: "2026-11-24", missingDates: [], completeness: "not_proven" });
+    expect(task.goal).toContain("status: covered_window");
+    expect(task.goal).toContain("page: matched=1; stored=1; excluded=0");
+    expect(task.goal).toContain("explicit human approval");
+    expect(task.goal.indexOf("## SEO evidence coverage")).toBeLessThan(task.goal.indexOf("## Search summary"));
+    expect(task.instructions).toContain("Even covered_window does not prove completeness. Never implement URL retirement, redirects, noindex or canonical changes based on the daily snapshot alone; require verified URL-level evidence and explicit human approval.");
+    expect(task.goal.includes("private-test-token")).toBe(false);
+  });
+
+  it("reports missing coverage even when another project has a complete window", async () => {
+    const { project, statusReport } = await setup("evidence-gaps");
+    const other = await setup("evidence-other");
+    const repository = new CollectionCoverageRepository(env.DB);
+    await repository.recordWindow(other.project.id, other.project.gscProperty, window, stamp);
+    await repository.recordWindow(project.id, "sc-domain:old.example.com", window, stamp);
+    const { task, snapshot } = await dispatch(project, statusReport);
+    expect(snapshot.snapshotJson.evidenceCoverage).toMatchObject({ status: "needs_review", window, issues: ["missing_coverage_dates", "missing_metric_rows"] });
+    expect(task.goal).toContain("missing dates: 28");
+    expect(task.goal).toContain("Missing evidence is not zero traffic");
+  });
+
+  it("does not invent a window when the status report has no final data date", async () => {
+    const { project, statusReport } = await setup("evidence-no-date");
+    statusReport.dataThrough = null;
+    const { task, snapshot } = await dispatch(project, statusReport);
+    expect(snapshot.snapshotJson.evidenceCoverage).toEqual({ status: "unavailable", reason: "no_final_data_date" });
+    expect(task.goal).toContain("status: unavailable; reason=no_final_data_date");
+  });
+
+  it("keeps analysis dispatch available when the evidence database read fails", async () => {
+    const { project, statusReport } = await setup("evidence-read-error");
+    const realDb = env.DB;
+    const db = { prepare(sql: string) {
+      if (sql.includes("gsc_collection_coverage")) throw new Error("private database details");
+      return realDb.prepare(sql);
+    }, batch: realDb.batch.bind(realDb) } as D1Database;
+    const { task, snapshot } = await dispatch(project, statusReport, { ...env, DB: db } as SiteInsightsEnv);
+    expect(snapshot.snapshotJson.evidenceCoverage).toEqual({ status: "unavailable", reason: "evidence_read_failed" });
+    expect(task.goal).toContain("status: unavailable; reason=evidence_read_failed");
+    expect(task.goal.includes("private database details")).toBe(false);
+  });
 });

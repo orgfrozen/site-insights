@@ -32,6 +32,13 @@ export async function buildEvidenceCoverage(request: Request, project: Project, 
   if (requestedEnd !== null && (!validDate(requestedEnd) || requestedEnd > today)) {
     return jsonResponse({ error: "invalid_evidence_end_date" }, 400);
   }
+  return jsonResponse(await readEvidenceCoverage(project, db, now, requestedEnd));
+}
+
+/** Shared by HTTP exports and the daily analysis snapshot. */
+export async function readEvidenceCoverage(project: Project, db: D1Database, now: Date, requestedEnd: string | null = null) {
+  const today = formatSearchConsoleDate(now);
+  if (requestedEnd !== null && (!validDate(requestedEnd) || requestedEnd > today)) throw new Error("invalid_evidence_end_date");
   const latest = await db.prepare(`SELECT MAX(data_date) AS latestDate FROM gsc_collection_coverage
     WHERE project_id = ? AND gsc_property = ? AND search_type = 'web' AND data_date <= ?`)
     .bind(project.id, project.gscProperty, today).first<{ latestDate: string | null }>();
@@ -42,7 +49,7 @@ export async function buildEvidenceCoverage(request: Request, project: Project, 
     searchType: "web", latestCoveredDate, generatedAt: now.toISOString(),
     requestedDataState: "final", completeness: "not_proven", consistency: "live_not_snapshot",
   };
-  if (!endDate) return jsonResponse({ ...scope, window: null, status: "not_collected", days: [], datasets: null });
+  if (!endDate) return { ...scope, window: null, status: "not_collected" as const, days: [], datasets: null };
   const window = periodEndingOn(endDate, WINDOW_DAYS);
   const coverage = await db.prepare(`SELECT data_date AS dataDate, collected_at AS collectedAt
     FROM gsc_collection_coverage WHERE project_id = ? AND gsc_property = ?
@@ -65,6 +72,6 @@ export async function buildEvidenceCoverage(request: Request, project: Project, 
   if (stale) issues.push("stale_window");
   if (datasets.some(dataset => dataset.excludedRows > 0)) issues.push("unmatched_stored_rows");
   if (datasets.some(dataset => dataset.matchedRows === 0)) issues.push("missing_metric_rows");
-  return jsonResponse({ ...scope, window, status: issues.length ? "needs_review" : "covered_window", days, missingDates,
-    datasets, issues, stale, exportCoverage: "matched" });
+  return { ...scope, window, status: issues.length ? "needs_review" as const : "covered_window" as const, days, missingDates,
+    datasets, issues, stale, exportCoverage: "matched" };
 }
