@@ -3,6 +3,7 @@ import type { SiteInsightsEnv } from "../env";
 import { getGoogleConnection } from "../google/google-connection";
 import { GoogleOAuthError, refreshGoogleAccessToken } from "../google/oauth";
 import { formatSearchConsoleDate, periodEndingOn, subtractDays } from "../gsc/dates";
+import { CollectionCoverageRepository, datesInPeriod } from "../gsc/collection-coverage";
 import { SearchAnalyticsClient } from "../gsc/search-analytics-client";
 import { StatusRepository } from "./status-repository";
 
@@ -93,6 +94,9 @@ export async function buildProjectHealth(
       datesWithRows: result.results.map(row => row.data_date),
     };
   }));
+  const collectedDates = await new CollectionCoverageRepository(env.DB).listDates(project.id, project.gscProperty, window);
+  const collectedDateSet = new Set(collectedDates);
+  const datesWithoutRecordedCollection = datesInPeriod(window).filter(date => !collectedDateSet.has(date));
   const remoteDates = google.status === "ok"
     ? google.observedDates.filter(date => date >= window.startDate && date <= window.endDate) : [];
   const localDates = new Set(datasets[0].datesWithRows);
@@ -120,6 +124,7 @@ export async function buildProjectHealth(
       window, anchor: remoteLatest ? "google_observed" : storedLatest ? "stored" : "calendar",
       storedLatestDate: storedLatest, remoteObservedDates: remoteDates, missingObservedDates, unobservedDates,
       datasets,
+      collectionCoverage: { recordedDates: collectedDates, datesWithoutRecordedCollection, meaning: "successful_fetch_write_not_proof_of_complete_data" },
       // Date rows and counts are observations, not a guarantee of complete dimensional data.
       completeness: "not_proven",
     },

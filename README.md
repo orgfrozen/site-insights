@@ -235,6 +235,15 @@ curl --fail --silent --show-error \
 - `anchor=stored` or `calendar` is a fallback when Google has no observed finalized rows or cannot be queried. `completeness=not_proven` is intentional: date coverage and row counts do not establish complete query/page datasets or authorize URL migrations.
 - HTTP 200 means the diagnostic report was generated, not that collection is healthy. Check `status` and `issues`. The existing global diagnostics, project status and scheduled collection contracts are unchanged.
 
+### Automatic bounded Search Analytics recovery
+
+Migration `0006_gsc_collection_coverage.sql` adds project/property/date coverage records. After all six finalized web datasets have been fetched and written successfully, the collector records every requested date, including successful empty results. Existing metric rows are not assumed to prove coverage and no synthetic zero metrics are inserted.
+
+- Initial collection still requests `GSC_INITIAL_BACKFILL_DAYS` (default 56) through the latest observed finalized date. Later Cron/manual collections refresh `GSC_REFRESH_DAYS` (default 3), then recover at most one oldest contiguous uncovered window of up to 7 dates within that same historical horizon, excluding the refresh window.
+- Existing projects without coverage records gradually re-query their recent history. A failed recovery remains eligible on the next run; the successful recent refresh is retained. Out-of-window rows are rejected before writing. The source run still reports failure if recovery fails, rather than claiming full success.
+- `search.collectionCoverage` in project health separates successfully attempted dates from dates without a recorded successful collection. This is not a proof of Google's dimensional completeness or zero traffic; `missingObservedDates`, `unobservedDates` and `completeness=not_proven` remain unchanged.
+- Recovery does not extend beyond the configured rolling history, and no recovery is attempted when Google has no recent observed finalized date. Data is upserted using existing primary keys, not destructively replaced. Concurrent collection/export is not a consistent snapshot.
+
 ### Stored GSC metric export (admin only)
 
 `GET /v1/admin/projects/:id/gsc-export` exports stored, unaggregated daily web Search Analytics rows. It does not call Google, write to D1 or dispatch analysis Tasks. Use the admin token for manual exports only; do not distribute it to consuming websites. Project-scoped read credentials are a separate task.

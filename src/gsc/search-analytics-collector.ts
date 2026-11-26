@@ -1,6 +1,7 @@
 import type { Project } from "../domain/types";
 import type { SiteInsightsEnv } from "../env";
-import { formatSearchConsoleDate, subtractDays } from "./dates";
+import { formatSearchConsoleDate, periodEndingOn, subtractDays, type DatePeriod } from "./dates";
+import { CollectionCoverageRepository, planRecoveryWindow } from "./collection-coverage";
 import { withSearchAnalyticsStage } from "./search-analytics-stage-error";
 import {
   SearchAnalyticsClient,
@@ -140,34 +141,61 @@ export async function collectSearchAnalytics(
   const storedLatestDate = await withSearchAnalyticsStage("stored_latest_date", () =>
     repository.getLatestDate(options.project.id),
   );
-  const daysToCollect = storedLatestDate ? refreshDays : initialBackfillDays;
-  const startDate = subtractDays(latestFinalDate, daysToCollect - 1);
+  const coverage = new CollectionCoverageRepository(options.env.DB);
+  const history = periodEndingOn(latestFinalDate, initialBackfillDays);
+  const covered = await withSearchAnalyticsStage("stored_latest_date", () =>
+    coverage.listDates(options.project.id, options.project.gscProperty, history),
+  );
+  const firstCollection = !storedLatestDate && covered.length === 0;
+  const refresh = periodEndingOn(latestFinalDate, firstCollection ? initialBackfillDays : refreshDays);
+  const recovery = firstCollection ? null : planRecoveryWindow(history, refresh, new Set(covered));
+  let recordsWritten = 0;
+  // Refresh current data first; a recovery failure must not prevent that refresh.
+  for (const window of recovery ? [refresh, recovery] : [refresh]) {
+    recordsWritten += await collectWindow(options, client, repository, coverage, window, now);
+  }
+  return { latestFinalDate, recordsWritten };
+}
 
+async function collectWindow(
+  options: CollectSearchAnalyticsOptions,
+  client: SearchAnalyticsClient,
+  repository: SearchAnalyticsRepository,
+  coverage: CollectionCoverageRepository,
+  window: DatePeriod,
+  now: Date,
+): Promise<number> {
+  const { startDate, endDate } = window;
   const [dailyRows, queryRows, pageRows, queryPageRows, countryRows, deviceRows] =
     await withSearchAnalyticsStage("fetch_datasets", () => Promise.all([
-      queryDataset(client, options.project.gscProperty, startDate, latestFinalDate, ["date"]),
-      queryDataset(client, options.project.gscProperty, startDate, latestFinalDate, ["date", "query"]),
-      queryDataset(client, options.project.gscProperty, startDate, latestFinalDate, ["date", "page"]),
-      queryDataset(client, options.project.gscProperty, startDate, latestFinalDate, ["date", "query", "page"]),
-      queryDataset(client, options.project.gscProperty, startDate, latestFinalDate, ["date", "country"]),
-      queryDataset(client, options.project.gscProperty, startDate, latestFinalDate, ["date", "device"]),
+      queryDataset(client, options.project.gscProperty, startDate, endDate, ["date"]),
+      queryDataset(client, options.project.gscProperty, startDate, endDate, ["date", "query"]),
+      queryDataset(client, options.project.gscProperty, startDate, endDate, ["date", "page"]),
+      queryDataset(client, options.project.gscProperty, startDate, endDate, ["date", "query", "page"]),
+      queryDataset(client, options.project.gscProperty, startDate, endDate, ["date", "country"]),
+      queryDataset(client, options.project.gscProperty, startDate, endDate, ["date", "device"]),
     ]));
 
-  const snapshots = await withSearchAnalyticsStage("normalize", () => ({
-    daily: normalizeDaily(dailyRows),
-    queries: normalizeQueries(queryRows),
-    pages: normalizePages(pageRows),
-    queryPages: normalizeQueryPages(queryPageRows),
-    countries: normalizeCountries(countryRows),
-    devices: normalizeDevices(deviceRows),
-  } satisfies SearchAnalyticsSnapshots));
-  const recordsWritten = await withSearchAnalyticsStage("write_snapshots", () =>
-    repository.upsertSnapshots(
-      options.project.id,
-      snapshots,
-      now.toISOString(),
-    ),
-  );
-
-  return { latestFinalDate, recordsWritten };
+  const snapshots = await withSearchAnalyticsStage("normalize", () => {
+    const normalized = {
+      daily: normalizeDaily(dailyRows),
+      queries: normalizeQueries(queryRows),
+      pages: normalizePages(pageRows),
+      queryPages: normalizeQueryPages(queryPageRows),
+      countries: normalizeCountries(countryRows),
+      devices: normalizeDevices(deviceRows),
+    } satisfies SearchAnalyticsSnapshots;
+    // Reject out-of-window rows instead of recording false successful coverage.
+    for (const rows of Object.values(normalized)) {
+      if (rows.some(row => row.dataDate < startDate || row.dataDate > endDate || subtractDays(row.dataDate, 0) !== row.dataDate)) {
+        throw new Error("gsc_search_analytics_invalid_window_row");
+      }
+    }
+    return normalized;
+  });
+  return withSearchAnalyticsStage("write_snapshots", async () => {
+    const recordsWritten = await repository.upsertSnapshots(options.project.id, snapshots, now.toISOString());
+    await coverage.recordWindow(options.project.id, options.project.gscProperty, window, now.toISOString());
+    return recordsWritten;
+  });
 }
